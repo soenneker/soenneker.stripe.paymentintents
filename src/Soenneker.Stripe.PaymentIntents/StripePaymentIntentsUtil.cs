@@ -55,16 +55,18 @@ public sealed class StripePaymentIntentsUtil(IStripeClientUtil client) : IStripe
     public async ValueTask<IEnumerable<PaymentIntent>> List(string customerId, CancellationToken cancellationToken = default)
     {
         var api = await client.Get(cancellationToken);
-        var result = new List<PaymentIntent>();
+        List<PaymentIntent>? result = null;
+        var endpoint = api.V1.Payment_intents;
         string? cursor = null;
         do
         {
-            var page = await api.V1.Payment_intents.GetAsync(c => { c.QueryParameters.Customer = customerId; c.QueryParameters.Limit = 100; c.QueryParameters.StartingAfter = cursor; }, cancellationToken);
+            var page = await endpoint.GetAsync(c => { c.QueryParameters.Customer = customerId; c.QueryParameters.Limit = 100; c.QueryParameters.StartingAfter = cursor; }, cancellationToken);
             if (page?.Data is not { Count: > 0 }) break;
-            result.AddRange(page.Data);
+            if (result == null) result = page.Data;
+            else result.AddRange(page.Data);
             cursor = page.HasMore == true ? page.Data[^1].Id : null;
         } while (cursor != null);
-        return result;
+        return result ?? [];
     }
     public async ValueTask<PaymentIntent> Cancel(string id, CancellationToken cancellationToken = default)
     {

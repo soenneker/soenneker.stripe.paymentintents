@@ -3,9 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Soenneker.Stripe.Client;
+using Microsoft.Kiota.Abstractions;
 using Soenneker.Stripe.Client.Abstract;
 using Soenneker.Stripe.OpenApiClient.Models;
+using Soenneker.Stripe.OpenApiClient.V1.Payment_intents;
 using Soenneker.Stripe.PaymentIntents.Abstract;
 
 namespace Soenneker.Stripe.PaymentIntents;
@@ -21,12 +22,25 @@ public sealed class StripePaymentIntentsUtil(IStripeClientUtil client) : IStripe
             Currency = "usd", Customer = stripeCustomerId
         };
         if (paymentMethodTypes != null)
-            options.AllowedPaymentMethodTypes = paymentMethodTypes.Select(value => (PostPaymentIntentsXWwwFormUrlencodedRequestAllowedPaymentMethodTypesItem?)
-                Microsoft.Kiota.Abstractions.Helpers.EnumHelpers.GetEnumValue<PostPaymentIntentsXWwwFormUrlencodedRequestAllowedPaymentMethodTypesItem>(value)).ToList();
+        {
+            var allowed = new List<PostPaymentIntentsXWwwFormUrlencodedRequestAllowedPaymentMethodTypesItem?>(
+                paymentMethodTypes.TryGetNonEnumeratedCount(out int count) ? count : 0);
+            if (paymentMethodTypes is string[] values)
+            {
+                foreach (string value in values)
+                    allowed.Add(ParseMethod(value));
+            }
+            else
+            {
+                foreach (string value in paymentMethodTypes)
+                    allowed.Add(ParseMethod(value));
+            }
+            options.AllowedPaymentMethodTypes = allowed;
+        }
         else
             options.AutomaticPaymentMethods = automaticPaymentMethods ?? new() { Enabled = true };
         var api = await client.Get(cancellationToken);
-        return await api.V1.Payment_intents.PostAsync(options, c => new StripeRequestOptions { IdempotencyKey = idempotencyKey }.Apply(c.Headers), cancellationToken)
+        return await api.V1.Payment_intents.PostAsync(options, string.IsNullOrWhiteSpace(idempotencyKey) ? null : ConfigureIdempotency(idempotencyKey), cancellationToken)
             ?? throw new InvalidOperationException("Stripe returned an empty payment intent.");
     }
 
@@ -46,7 +60,14 @@ public sealed class StripePaymentIntentsUtil(IStripeClientUtil client) : IStripe
     public async ValueTask<PaymentIntent> Update(string id, Dictionary<string, string> metadata, CancellationToken cancellationToken = default)
     {
         var options = new PostPaymentIntentsIntentXWwwFormUrlencodedRequest();
-        options.Metadata = new() { PostPaymentIntentsIntentXWwwFormUrlencodedRequestMetadataAnyOf1 = new() { AdditionalData = metadata.ToDictionary(pair => pair.Key, pair => (object)pair.Value) } };
+        ArgumentNullException.ThrowIfNull(metadata, "source");
+        var fields = new PostPaymentIntentsIntentXWwwFormUrlencodedRequestMetadataAnyOf1();
+        var data = fields.AdditionalData;
+        if (data is Dictionary<string, object> dictionary)
+            dictionary.EnsureCapacity(metadata.Count);
+        foreach (var pair in metadata)
+            data.Add(pair.Key, pair.Value);
+        options.Metadata = new() { PostPaymentIntentsIntentXWwwFormUrlencodedRequestMetadataAnyOf1 = fields };
         var api = await client.Get(cancellationToken);
         return await api.V1.Payment_intents[id].PostAsync(options, cancellationToken: cancellationToken)
             ?? throw new InvalidOperationException("Stripe returned an empty intent.");
@@ -58,9 +79,16 @@ public sealed class StripePaymentIntentsUtil(IStripeClientUtil client) : IStripe
         List<PaymentIntent>? result = null;
         var endpoint = api.V1.Payment_intents;
         string? cursor = null;
+        Action<RequestConfiguration<Payment_intentsRequestBuilder.Payment_intentsRequestBuilderGetQueryParameters>> configurePage = c =>
+        {
+            c.QueryParameters.Customer = customerId;
+            c.QueryParameters.Limit = 100;
+            c.QueryParameters.StartingAfter = cursor;
+        };
+
         do
         {
-            var page = await endpoint.GetAsync(c => { c.QueryParameters.Customer = customerId; c.QueryParameters.Limit = 100; c.QueryParameters.StartingAfter = cursor; }, cancellationToken);
+            var page = await endpoint.GetAsync(configurePage, cancellationToken);
             if (page?.Data is not { Count: > 0 }) break;
             if (result == null) result = page.Data;
             else result.AddRange(page.Data);
@@ -80,6 +108,13 @@ public sealed class StripePaymentIntentsUtil(IStripeClientUtil client) : IStripe
         return await api.V1.Payment_intents[id].Capture.PostAsync(new(), cancellationToken: cancellationToken)
             ?? throw new InvalidOperationException("Stripe returned an empty intent.");
     }
+
+    private static PostPaymentIntentsXWwwFormUrlencodedRequestAllowedPaymentMethodTypesItem? ParseMethod(string value) =>
+        Microsoft.Kiota.Abstractions.Helpers.EnumHelpers.GetEnumValue<PostPaymentIntentsXWwwFormUrlencodedRequestAllowedPaymentMethodTypesItem>(value);
+
+    private static Action<RequestConfiguration<DefaultQueryParameters>> ConfigureIdempotency(string key) =>
+        config => config.Headers.Add("Idempotency-Key", key);
+
     public void Dispose() { }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
